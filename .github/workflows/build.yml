@@ -61,6 +61,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/relwithdebinfo/bedrock_mcp.dll dist/
           Copy-Item build/relwithdebinfo/bedrock_mcp.pdb dist/ -ErrorAction SilentlyContinue
+          Copy-Item build/relwithdebinfo/bedrock_mcp_host.exe dist/
           Copy-Item build/relwithdebinfo/bedrock_mcp_injector.exe dist/
           Copy-Item tools/find_feed_signature.py dist/
           Copy-Item config.example.json dist/
@@ -69,6 +70,37 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bedrock-mcp
+          path: dist/
+          if-no-files-found: error
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+
+  build-linux-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: lukka/get-cmake@latest
+
+      - name: Configure
+        run: cmake -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/native
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          strip -o dist/bedrock_mcp_host build/native/bedrock_mcp_host
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bedrock-mcp-host-linux
           path: dist/
           if-no-files-found: error
 

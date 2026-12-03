@@ -33,9 +33,14 @@ BOOL CALLBACK enum_proc(HWND hwnd, LPARAM lparam)
 
 } // namespace
 
-HWND find_game_window()
+HWND find_process_window(DWORD pid)
 {
-    Search s{GetCurrentProcessId(), nullptr, 0};
+    Search s{pid, nullptr, 0};
     EnumWindows(enum_proc, reinterpret_cast<LPARAM>(&s));
     return s.best;
+}
+
+HWND find_game_window()
+{
+    return find_process_window(GetCurrentProcessId());
 }

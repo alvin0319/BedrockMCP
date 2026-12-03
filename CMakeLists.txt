@@ -19,6 +19,36 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(fastmcpp)
 
+add_executable(bedrock_mcp_host
+    src/host/main.cpp
+    src/host/host_config.cpp
+    src/common/tool_specs.cpp
+)
+target_link_libraries(bedrock_mcp_host PRIVATE fastmcpp_core)
+target_include_directories(bedrock_mcp_host PRIVATE src/common)
+
+if(NOT WIN32)
+    target_sources(bedrock_mcp_host PRIVATE src/host/game_control_linux.cpp)
+    return()
+endif()
+
+target_sources(bedrock_mcp_host PRIVATE
+    src/host/game_control_windows.cpp
+    src/injector/inject.cpp
+    src/payload/game_window.cpp
+)
+target_link_libraries(bedrock_mcp_host PRIVATE advapi32 shell32 ole32)
+target_include_directories(bedrock_mcp_host PRIVATE src/injector src/payload)
+target_compile_definitions(bedrock_mcp_host PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+add_executable(bedrock_mcp_injector
+    src/injector/main.cpp
+    src/injector/inject.cpp
+    src/payload/game_window.cpp
+)
+target_link_libraries(bedrock_mcp_injector PRIVATE advapi32)
+target_include_directories(bedrock_mcp_injector PRIVATE src/payload)
+
 FetchContent_Declare(
     minhook
     GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
@@ -28,6 +58,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(minhook)
 
 add_library(bedrock_mcp SHARED
+    src/common/tool_specs.cpp
     src/payload/dllmain.cpp
     src/payload/config.cpp
     src/payload/game_window.cpp
@@ -42,9 +73,6 @@ target_link_libraries(bedrock_mcp PRIVATE
     minhook
     d3d11 d3d12 dxgi windowscodecs runtimeobject
     ole32 oleaut32 shell32 crypt32 psapi)
-target_include_directories(bedrock_mcp PRIVATE ${minhook_SOURCE_DIR}/include)
+target_include_directories(bedrock_mcp PRIVATE ${minhook_SOURCE_DIR}/include src/common)
 # windows.h would otherwise pull in winsock.h, which conflicts with httplib's winsock2.h.
 target_compile_definitions(bedrock_mcp PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-
-add_executable(bedrock_mcp_injector src/injector/main.cpp)
-target_link_libraries(bedrock_mcp_injector PRIVATE advapi32)

@@ -19,6 +19,7 @@
 #include "config.hpp"
 #include "game_window.hpp"
 #include "input.hpp"
+#include "tool_specs.hpp"
 
 namespace {
 
@@ -101,24 +102,6 @@ input::Method method_of(const Json& args)
     return input::default_method();
 }
 
-Json object_schema(Json properties = Json::object(), Json required = Json::array())
-{
-    Json schema{{"type", "object"}, {"properties", std::move(properties)}};
-    if (!required.empty())
-        schema["required"] = std::move(required);
-    return schema;
-}
-
-Json method_prop()
-{
-    return Json{{"type", "string"}, {"enum", Json::array({"send", "post", "feed"})},
-                {"description",
-                 "Input delivery. Mouse: use 'feed' (calls MouseDevice::feed, no focus, the only "
-                 "method the game accepts for mouse buttons; 'send'/'post' mouse clicks are ignored "
-                 "by GameInput). Keyboard: 'post' (PostMessage, no focus). 'send' (SendInput) needs "
-                 "window focus and is only a fallback. Omit to use the configured default (feed)."}};
-}
-
 // Run one input action synchronously (used by the batch tool so several actions
 // execute back to back with precise timing in a single queued task).
 void run_action(const std::string& tool, const Json& a)
@@ -161,18 +144,24 @@ void run_action(const std::string& tool, const Json& a)
     }
 }
 
+Json schema_of(const std::string& name)
+{
+    for (const auto& spec : tool_specs::game_tools())
+        if (spec.name == name)
+            return spec.input_schema;
+    return tool_specs::object_schema();
+}
+
 void register_tools(fastmcpp::tools::ToolManager& tm)
 {
     using fastmcpp::tools::Tool;
-    auto str = Json{{"type", "string"}};
-    auto num = Json{{"type", "number"}};
 
-    tm.register_tool(Tool{"ping", object_schema(), Json(), [](const Json&) {
+    tm.register_tool(Tool{"ping", schema_of("ping"), Json(), [](const Json&) {
                               return text_result("pong from pid " +
                                                  std::to_string(GetCurrentProcessId()));
                           }});
 
-    tm.register_tool(Tool{"state", object_schema(), Json(), [](const Json&) -> Json {
+    tm.register_tool(Tool{"state", schema_of("state"), Json(), [](const Json&) -> Json {
                               HWND hwnd = find_game_window();
                               if (!hwnd)
                                   return error_result("game window not found");
@@ -193,7 +182,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                           }});
 
     tm.register_tool(Tool{
-        "screenshot", object_schema({{"width", num}, {"height", num}}), Json(),
+        "screenshot", schema_of("screenshot"), Json(),
         [](const Json& args) -> Json {
             int w = args.value("width", 1280);
             int h = args.value("height", 720);
@@ -213,13 +202,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
         }});
 
     tm.register_tool(Tool{
-        "key",
-        object_schema({{"key", str},
-                       {"action", Json{{"type", "string"},
-                                       {"enum", Json::array({"press", "down", "up"})}}},
-                       {"method", method_prop()}},
-                      Json::array({"key"})),
-        Json(),
+        "key", schema_of("key"), Json(),
         [](const Json& args) -> Json {
             std::string name = config::key_for(args.value("key", std::string()));
             input::KeyAction act = key_action(args);
@@ -228,10 +211,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
         }});
 
     tm.register_tool(Tool{
-        "hold_key",
-        object_schema({{"key", str}, {"duration", num}, {"method", method_prop()}},
-                      Json::array({"key", "duration"})),
-        Json(),
+        "hold_key", schema_of("hold_key"), Json(),
         [](const Json& args) -> Json {
             std::string name = config::key_for(args.value("key", std::string()));
             input::Method m = method_of(args);
@@ -247,9 +227,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
             });
         }});
 
-    tm.register_tool(Tool{"type", object_schema({{"text", str}, {"method", method_prop()}},
-                                                Json::array({"text"})),
-                          Json(),
+    tm.register_tool(Tool{"type", schema_of("type"), Json(),
                           [](const Json& args) -> Json {
                               std::string text = args.value("text", std::string());
                               input::Method m = method_of(args);
@@ -257,9 +235,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                           }});
 
     tm.register_tool(Tool{
-        "chat", object_schema({{"message", str}, {"method", method_prop()}},
-                              Json::array({"message"})),
-        Json(),
+        "chat", schema_of("chat"), Json(),
         [](const Json& args) -> Json {
             input::Method m = method_of(args);
             std::string msg = args.value("message", std::string());
@@ -276,13 +252,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
         }});
 
     tm.register_tool(Tool{
-        "click",
-        object_schema({{"button", Json{{"type", "string"},
-                                       {"enum", Json::array({"left", "right", "middle"})}}},
-                       {"action", Json{{"type", "string"},
-                                       {"enum", Json::array({"click", "down", "up"})}}},
-                       {"method", method_prop()}}),
-        Json(),
+        "click", schema_of("click"), Json(),
         [](const Json& args) -> Json {
             std::string b = args.value("button", "left");
             input::MouseButton button = b == "right"    ? input::MouseButton::Right
@@ -307,9 +277,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
         }});
 
     tm.register_tool(Tool{
-        "move", object_schema({{"x", num}, {"y", num}, {"method", method_prop()}},
-                              Json::array({"x", "y"})),
-        Json(),
+        "move", schema_of("move"), Json(),
         [](const Json& args) -> Json {
             int x = args.value("x", 0), y = args.value("y", 0);
             input::Method m = method_of(args);
@@ -317,19 +285,14 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
         }});
 
     tm.register_tool(Tool{
-        "look",
-        object_schema({{"dx", num}, {"dy", num}, {"method", method_prop()}},
-                      Json::array({"dx", "dy"})),
-        Json(),
+        "look", schema_of("look"), Json(),
         [](const Json& args) -> Json {
             int dx = args.value("dx", 0), dy = args.value("dy", 0);
             input::Method m = method_of(args);
             return enqueue_input([=] { input::move_relative(dx, dy, m); });
         }});
 
-    tm.register_tool(Tool{"scroll", object_schema({{"amount", num}, {"method", method_prop()}},
-                                                  Json::array({"amount"})),
-                          Json(),
+    tm.register_tool(Tool{"scroll", schema_of("scroll"), Json(),
                           [](const Json& args) -> Json {
                               int amount = args.value("amount", 0);
                               input::Method m = method_of(args);
@@ -337,10 +300,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                           }});
 
     tm.register_tool(Tool{
-        "batch",
-        object_schema({{"actions", Json{{"type", "array"}, {"items", Json{{"type", "object"}}}}}},
-                      Json::array({"actions"})),
-        Json(),
+        "batch", schema_of("batch"), Json(),
         [](const Json& args) -> Json {
             Json actions = args.value("actions", Json::array());
             return enqueue_input([actions] {
@@ -349,7 +309,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
             });
         }});
 
-    tm.register_tool(Tool{"wait", object_schema({{"ms", num}}, Json::array({"ms"})), Json(),
+    tm.register_tool(Tool{"wait", schema_of("wait"), Json(),
                           [](const Json& args) -> Json {
                               int ms = args.value("ms", 0);
                               if (ms > 0 && ms <= 10000)
@@ -357,14 +317,14 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                               return text_result("ok");
                           }});
 
-    tm.register_tool(Tool{"focus", object_schema(), Json(), [](const Json&) -> Json {
+    tm.register_tool(Tool{"focus", schema_of("focus"), Json(), [](const Json&) -> Json {
                               if (!input::focus_game())
                                   return error_result("could not bring the game to the foreground");
                               return text_result("ok");
                           }});
 
     tm.register_tool(Tool{
-        "open_uri", object_schema({{"uri", str}}, Json::array({"uri"})), Json(),
+        "open_uri", schema_of("open_uri"), Json(),
         [](const Json& args) -> Json {
             std::string uri = args.value("uri", std::string());
             if (uri.rfind("minecraft:", 0) != 0)
@@ -379,48 +339,10 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
 
 std::unordered_map<std::string, std::string> tool_descriptions()
 {
-    return {
-        {"ping", "Check that the MCP server inside Minecraft is alive"},
-        {"state", "Report window title, client size, focus state, and feed_ready. "
-                  "feed_ready must be true before mouse (feed) works; it turns true after any "
-                  "in-world mouse motion (the game decrypts MouseDevice::feed on first use)."},
-        {"screenshot", "Capture the game's client area as a PNG, scaled to fit within width x height "
-                       "(default 1280x720, keeps aspect, never upscales; use width:0,height:0 for full "
-                       "size). Works without focus. The image is the client area (no title bar); the "
-                       "result's text line gives the exact formula to map image coordinates to "
-                       "move/click client coordinates."},
-        {"key", "Press a key by name or configured action (e.g. 'forward','chat','w'; press/down/up). "
-                "Keyboard uses PostMessage and works WITHOUT focus, in menus and in-world (movement)."},
-        {"hold_key", "Hold a key down for 'duration' milliseconds (1-10000), then release it. 'key' is "
-                     "a name or configured action (e.g. 'forward','sprint'). Runs as one queued task. "
-                     "To hold several keys at once, use 'batch' instead."},
-        {"type", "Type a Unicode string. Keyboard, works without focus."},
-        {"chat", "Open chat, type a message and send it (keyboard, no focus needed)."},
-        {"click", "Mouse button (left/right/middle; click/down/up). IMPORTANT: the game reads mouse "
-                  "buttons via GameInput and IGNORES 'send'/'post' clicks - use method 'feed' for "
-                  "clicks that register. The click lands at the last 'move' position. Needs feed_ready. "
-                  "Input is applied asynchronously in FIFO order, so 'ok' means queued; after a click "
-                  "that triggers a heavy transition, wait then re-check with screenshot/state, do not "
-                  "retry."},
-        {"move", "Move the mouse to client (x,y). Use method 'feed' to position without focus; the "
-                 "next 'click' lands here. Needs feed_ready (see state)."},
-        {"look", "Relative camera look for in-world (dx,dy). Use method 'feed'. Only has effect while "
-                 "the game is active - single-player pauses when the window is unfocused. Needs feed_ready."},
-        {"scroll", "Scroll the mouse wheel (positive up). Works for scrollable menus only; the "
-                   "in-world hotbar does not respond, because the game reads the wheel via GameInput "
-                   "which ignores injected scroll. Use number keys for hotbar slots."},
-        {"wait", "Sleep for a number of milliseconds (max 10000)."},
-        {"focus", "Bring the Minecraft window to the foreground. Only needed for 'send' input; "
-                  "'feed' mouse and 'post' keyboard do not need focus."},
-        {"open_uri", "Open a minecraft: deep link, e.g. to add a server."},
-        {"batch", "Run several input actions as one queued task, back to back with no HTTP round-trip "
-                  "between them, for precise timing (double-tap to fly, holding two keys at once). "
-                  "'actions' is an array of objects, each a 'tool' name plus that tool's args: "
-                  "{\"tool\":\"key|type|click|move|look|scroll|wait\", ...}. Example (fly): [{\"tool\":"
-                  "\"key\",\"key\":\"jump\",\"action\":\"down\"},{\"tool\":\"wait\",\"ms\":30},{\"tool\""
-                  ":\"key\",\"key\":\"jump\",\"action\":\"up\"},{\"tool\":\"wait\",\"ms\":120},{\"tool\":"
-                  "\"key\",\"key\":\"jump\",\"action\":\"down\"}]. Returns ok once queued."},
-    };
+    std::unordered_map<std::string, std::string> out;
+    for (const auto& spec : tool_specs::game_tools())
+        out[spec.name] = spec.description;
+    return out;
 }
 
 DWORD WINAPI start_server(LPVOID)

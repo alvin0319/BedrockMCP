@@ -23,9 +23,9 @@ jobs:
         with:
           arch: x64
 
-      - name: Prefer standalone LLVM
+      - name: Prefer the LLVM bundled with Visual Studio
         shell: pwsh
-        run: Add-Content $env:GITHUB_PATH "C:\Program Files\LLVM\bin"
+        run: Add-Content $env:GITHUB_PATH (Join-Path $env:VCINSTALLDIR "Tools\Llvm\x64\bin")
 
       - name: Ensure cppwinrt on INCLUDE
         shell: pwsh

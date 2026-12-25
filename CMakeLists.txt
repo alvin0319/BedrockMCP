@@ -63,6 +63,8 @@ add_library(bedrock_mcp SHARED
     src/payload/config.cpp
     src/payload/game_window.cpp
     src/payload/input.cpp
+    src/payload/background.cpp
+    src/payload/game_mouse.cpp
     src/payload/feed.cpp
     src/payload/sigscan.cpp
     src/payload/capture.cpp
@@ -72,7 +74,7 @@ target_link_libraries(bedrock_mcp PRIVATE
     fastmcpp_core
     minhook
     d3d11 d3d12 dxgi windowscodecs runtimeobject
-    ole32 oleaut32 shell32 crypt32 psapi)
+    ole32 oleaut32 shell32 crypt32 psapi comctl32)
 target_include_directories(bedrock_mcp PRIVATE ${minhook_SOURCE_DIR}/include src/common)
 # windows.h would otherwise pull in winsock.h, which conflicts with httplib's winsock2.h.
 target_compile_definitions(bedrock_mcp PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

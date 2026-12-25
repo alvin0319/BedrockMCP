@@ -5,9 +5,8 @@ An MCP server implementation for Minecraft (Windows), inspired by [mcpelauncher-
 - `bedrock_mcp_host` (`bedrock_mcp_host.exe` on Windows, a native binary on Linux for any Wine-based launcher), a stdio MCP server that the MCP client starts by itself. Its `launch` tool starts Minecraft, injects the DLL, and waits until the in-game tools answer; `close` quits the game; `status` reports the state. Every other tool is forwarded to the DLL.
 - A DLL injected into `Minecraft.Windows.exe` (GDK build) that serves MCP over HTTP at `127.0.0.1:18080/mcp`.
 - Screenshot capture via Windows.Graphics.Capture, falling back to reading the Direct3D 12 back buffer at `Present` where WGC is unavailable (Wine, such as [BedrockOnLinux](https://github.com/Wyze3306/BedrockOnLinux)).
-- Mouse input through the game's `MouseDevice::feed` function, which registers clicks that SendInput and PostMessage do not.
-- Keyboard input through PostMessage for menus and in-world movement.
-- Tools: `launch`, `close`, `status` (host only), `screenshot`, `state`, `move`, `click`, `look`, `scroll` (menus only, not hotbar), `key`, `hold_key` (hold a key for a duration), `type`, `chat`, `batch` (several actions in one call for precise timing, e.g. double-tap to fly or holding two keys at once), `wait`, `focus`, `open_uri`, `ping`.
+- Window-local keyboard and mouse input with a virtual pointer and an optional legacy `MouseDevice::feed` backend.
+- Tools: `launch`, `close`, `status` (host only), `screenshot`, `state`, `move`, `click`, `look`, `scroll`, `key`, `hold_key` (hold a key for a duration), `type`, `chat`, `batch` (several actions in one call for precise timing, e.g. double-tap to fly or holding two keys at once), `wait`, `focus`, `open_uri`, `ping`.
 
 ## Setup
 Download `bedrock_mcp.dll`, `bedrock_mcp_host.exe`, `find_feed_signature.py`, and `config.example.json` from the latest release, and keep them in the same folder. The server reads `config.json` from that folder and creates it with defaults on first run, so copying `config.example.json` to `config.json` is optional (do it to customize port, auth, keybinds, `launch_command`, or `wine_loader`).
@@ -91,11 +90,14 @@ If `auth_token` is set in `config.json`, pass it as a Bearer header:
 
 ## Notes
 
-* Both mouse and keyboard input work without window focus. However, single-player pauses when the window loses focus, so in-world play requires the window to be focused.
-* Open a world and move the mouse once before using the mouse tools. `state` will report `feed_ready: true` when ready.
+* Set `"input_mode": "background"` (the default) and leave Minecraft unminimized. The payload filters focus loss while loaded. Only `focus` explicitly requests foreground access. External launchers and URI handlers may activate their own windows.
+* Set `input_mode` in the config or override `method` per action, including inside `batch`. `post` (`postmessage`) uses PostMessage for keyboard, text and mouse messages. GameInput-only controls may ignore them. Relative `look` uses GameInput because PostMessage has no relative movement message.
+* `send` (`sendinput`) uses the real desktop keyboard and mouse through SendInput. Minecraft must already be in the foreground. Keep it focused until the queue finishes. No other mode falls back to `send`.
+* In `background` mode, `state.input_locked` is true while another window is in the foreground. Minecraft receives MCP input while physical keyboard and mouse input stays with the other app. Bringing Minecraft to the foreground restores manual control. Switching away locks it again. The last input method remains active between calls, including during screenshots and waits. Selecting another input method disables the lock.
+* Check `state.background_ready` for window setup and `state.gameinput_mouse` for recent GameInput v2 mouse reads. Tested with Bedrock 1.26.71.1 on WineGDK. Native Windows gameplay is unverified. Touch contacts are not emulated.
+* Only the optional `feed` method needs a game signature and initial mouse event. Until `state.feed_ready` is true it uses background delivery. After a game update, regenerate `feed_signature` with `find_feed_signature.py` if needed.
 * The DLL is gone after each game restart; call `launch` again to re-inject.
 * On Linux, `launch` cannot start or inject the game when the launcher runs in a sandbox such as Flatpak, because the sandbox isolates the game's Wine server from the host.
-* After a game update, regenerate `feed_signature` with `find_feed_signature.py` and place it in `config.json` (in the same folder as the DLL and host).
 
 ## Build from source
 
@@ -120,5 +122,3 @@ cmake --build build/native
 ## Credits
 
 * [spyglass](https://github.com/EndstoneMC/spyglass)
-
-Built with [Claude Code](https://claude.ai/code)

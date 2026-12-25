@@ -4,7 +4,7 @@
 
 namespace config {
 
-// Load config.json from %APPDATA%\BedrockMCP, writing defaults if it is absent.
+// Load config.json next to the DLL, writing defaults if it is absent.
 void load();
 
 // Resolve an action name (e.g. "chat", "inventory") to the configured key name.
@@ -17,7 +17,7 @@ int port();
 // Optional bearer token required on MCP requests ("" = no auth).
 std::string auth_token();
 
-// Default input delivery: "sendinput", "postmessage" or "feed".
+// Default input delivery: "background", "feed", "postmessage" or "sendinput".
 std::string input_mode();
 
 // Byte-pattern signature for MouseDevice::feed (version-specific; editable so a

@@ -15,6 +15,8 @@
 #include "fastmcpp/server/streamable_http_server.hpp"
 #include "fastmcpp/tools/manager.hpp"
 
+#include "background.hpp"
+#include "game_mouse.hpp"
 #include "capture.hpp"
 #include "config.hpp"
 #include "game_window.hpp"
@@ -70,6 +72,21 @@ void input_worker()
     }
 }
 
+const char* input_error(input::Method method)
+{
+    HWND hwnd = find_game_window();
+    if (!hwnd)
+        return "game window not found";
+    if (IsIconic(hwnd))
+        return "game window is minimized";
+    if (method == input::Method::Send && GetForegroundWindow() != hwnd)
+        return "send requires Minecraft in the foreground; use background instead";
+    if ((method == input::Method::Background || method == input::Method::Feed) &&
+        !background::ready(hwnd))
+        return "background input unavailable; check state.background_ready";
+    return nullptr;
+}
+
 Json enqueue_input(std::function<void()> task)
 {
     {
@@ -78,6 +95,16 @@ Json enqueue_input(std::function<void()> task)
     }
     g_input_cv.notify_one();
     return text_result("ok");
+}
+
+Json enqueue_input(input::Method method, std::function<void()> task)
+{
+    if (auto error = input_error(method))
+        return error_result(error);
+    return enqueue_input([method, task = std::move(task)] {
+        background::set_background_mode(method == input::Method::Background);
+        task();
+    });
 }
 
 input::KeyAction key_action(const Json& args)
@@ -90,16 +117,19 @@ input::KeyAction key_action(const Json& args)
     return input::KeyAction::Press;
 }
 
+void start_feed()
+{
+    static std::once_flag once;
+    std::call_once(once, [] { input::init_feed(config::feed_signature().c_str()); });
+}
+
 input::Method method_of(const Json& args)
 {
     std::string m = args.value("method", std::string());
-    if (m == "post" || m == "postmessage")
-        return input::Method::Post;
-    if (m == "send" || m == "sendinput")
-        return input::Method::Send;
-    if (m == "feed")
-        return input::Method::Feed;
-    return input::default_method();
+    auto method = m.empty() ? input::default_method() : input::parse_method(m);
+    if (method == input::Method::Feed)
+        start_feed();
+    return method;
 }
 
 // Run one input action synchronously (used by the batch tool so several actions
@@ -114,6 +144,7 @@ void run_action(const std::string& tool, const Json& a)
         return;
     }
     input::Method m = method_of(a);
+    background::set_background_mode(m == input::Method::Background);
     if (tool == "key")
         input::send_key(config::key_for(a.value("key", std::string())), key_action(a), m);
     else if (tool == "type")
@@ -177,6 +208,11 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                                      {"client_height", rc.bottom},
                                      {"foreground", GetForegroundWindow() == hwnd},
                                      {"minimized", IsIconic(hwnd) != 0},
+                                     {"input_mode", input::method_name(input::default_method())},
+                                     {"input_locked", background::input_locked()},
+                                     {"background_ready", background::ready(hwnd)},
+                                     {"background_status", background::diagnostic()},
+                                     {"gameinput_mouse", game_mouse::polling()},
                                      {"feed_ready", input::feed_ready()}};
                               return text_result(s.dump());
                           }});
@@ -207,7 +243,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
             std::string name = config::key_for(args.value("key", std::string()));
             input::KeyAction act = key_action(args);
             input::Method m = method_of(args);
-            return enqueue_input([=] { input::send_key(name, act, m); });
+            return enqueue_input(m, [=] { input::send_key(name, act, m); });
         }});
 
     tm.register_tool(Tool{
@@ -220,7 +256,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                 ms = 1;
             if (ms > 10000)
                 ms = 10000;
-            return enqueue_input([=] {
+            return enqueue_input(m, [=] {
                 input::send_key(name, input::KeyAction::Down, m);
                 std::this_thread::sleep_for(std::chrono::milliseconds(ms));
                 input::send_key(name, input::KeyAction::Up, m);
@@ -231,7 +267,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                           [](const Json& args) -> Json {
                               std::string text = args.value("text", std::string());
                               input::Method m = method_of(args);
-                              return enqueue_input([=] { input::type_text(text, m); });
+                              return enqueue_input(m, [=] { input::type_text(text, m); });
                           }});
 
     tm.register_tool(Tool{
@@ -240,9 +276,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
             input::Method m = method_of(args);
             std::string msg = args.value("message", std::string());
             std::string chat_key = config::key_for("chat");
-            return enqueue_input([=] {
-                if (m == input::Method::Send)
-                    input::focus_game();
+            return enqueue_input(m, [=] {
                 input::send_key(chat_key, input::KeyAction::Press, m);
                 std::this_thread::sleep_for(std::chrono::milliseconds(120));
                 input::type_text(msg, m);
@@ -260,7 +294,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
                                                         : input::MouseButton::Left;
             input::Method m = method_of(args);
             std::string a = args.value("action", "click");
-            return enqueue_input([=] {
+            return enqueue_input(m, [=] {
                 if (a == "down")
                     input::mouse_button(button, input::KeyAction::Down, m);
                 else if (a == "up")
@@ -281,7 +315,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
         [](const Json& args) -> Json {
             int x = args.value("x", 0), y = args.value("y", 0);
             input::Method m = method_of(args);
-            return enqueue_input([=] { input::move_to(x, y, m); });
+            return enqueue_input(m, [=] { input::move_to(x, y, m); });
         }});
 
     tm.register_tool(Tool{
@@ -289,20 +323,28 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
         [](const Json& args) -> Json {
             int dx = args.value("dx", 0), dy = args.value("dy", 0);
             input::Method m = method_of(args);
-            return enqueue_input([=] { input::move_relative(dx, dy, m); });
+            return enqueue_input(m, [=] { input::move_relative(dx, dy, m); });
         }});
 
     tm.register_tool(Tool{"scroll", schema_of("scroll"), Json(),
                           [](const Json& args) -> Json {
                               int amount = args.value("amount", 0);
                               input::Method m = method_of(args);
-                              return enqueue_input([=] { input::scroll(amount, m); });
+                              return enqueue_input(m, [=] { input::scroll(amount, m); });
                           }});
 
     tm.register_tool(Tool{
         "batch", schema_of("batch"), Json(),
         [](const Json& args) -> Json {
             Json actions = args.value("actions", Json::array());
+            // Check every action before queueing any part of a mixed batch.
+            for (const auto& a : actions)
+            {
+                if (a.value("tool", std::string()) == "wait")
+                    continue;
+                if (auto error = input_error(method_of(a)))
+                    return error_result(error);
+            }
             return enqueue_input([actions] {
                 for (const auto& a : actions)
                     run_action(a.value("tool", std::string()), a);
@@ -332,7 +374,7 @@ void register_tools(fastmcpp::tools::ToolManager& tm)
             int wlen = MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, nullptr, 0);
             std::wstring wide(wlen, L'\0');
             MultiByteToWideChar(CP_UTF8, 0, uri.c_str(), -1, wide.data(), wlen);
-            ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
             return text_result("ok");
         }});
 }
@@ -349,11 +391,12 @@ DWORD WINAPI start_server(LPVOID)
 {
     config::load();
     std::thread(input_worker).detach();
-    input::init_feed(config::feed_signature().c_str());
-    std::string mode = config::input_mode();
-    input::set_default_method(mode == "postmessage" ? input::Method::Post
-                              : mode == "feed"       ? input::Method::Feed
-                                                     : input::Method::Send);
+    input::set_default_method(input::parse_method(config::input_mode()));
+    background::set_background_mode(input::default_method() == input::Method::Background);
+    background::init();
+    game_mouse::init();
+    if (input::default_method() == input::Method::Feed)
+        start_feed();
 
     auto* tools = new fastmcpp::tools::ToolManager();
     register_tools(*tools);

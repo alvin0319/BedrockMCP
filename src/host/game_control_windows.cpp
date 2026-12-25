@@ -31,8 +31,10 @@ bool start_game(const std::string& launch_command)
     std::wstring command = widen(launch_command);
     if (command.empty())
         return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", L"minecraft:", nullptr,
-                                                       nullptr, SW_SHOWNORMAL)) > 32;
+                                                       nullptr, SW_SHOWNOACTIVATE)) > 32;
     STARTUPINFOW si{sizeof(si)};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNOACTIVATE;
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP,
                         nullptr, nullptr, &si, &pi))

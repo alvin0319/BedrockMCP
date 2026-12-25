@@ -10,7 +10,10 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
+#include "background.hpp"
+#include "game_mouse.hpp"
 #include "feed.hpp"
 #include "game_window.hpp"
 
@@ -102,6 +105,8 @@ class SendInputMethod : public InputMethod {
   public:
     void key(const Key& key, bool down) override
     {
+        if (!foreground() && (down || !keys_.contains(key.vk)))
+            return;
         WORD scan = static_cast<WORD>(MapVirtualKeyW(key.vk, MAPVK_VK_TO_VSC));
         INPUT in{};
         in.type = INPUT_KEYBOARD;
@@ -111,23 +116,33 @@ class SendInputMethod : public InputMethod {
             in.ki.dwFlags |= KEYEVENTF_KEYUP;
         if (key.extended)
             in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-        SendInput(1, &in, sizeof(in));
+        if (SendInput(1, &in, sizeof(in)))
+        {
+            if (down)
+                keys_.insert(key.vk);
+            else
+                keys_.erase(key.vk);
+        }
     }
 
     void character(wchar_t ch) override
     {
-        for (bool down : {true, false})
-        {
-            INPUT in{};
-            in.type = INPUT_KEYBOARD;
-            in.ki.wScan = ch;
-            in.ki.dwFlags = KEYEVENTF_UNICODE | (down ? 0 : KEYEVENTF_KEYUP);
-            SendInput(1, &in, sizeof(in));
-        }
+        if (!foreground())
+            return;
+        INPUT pair[2]{};
+        pair[0].type = INPUT_KEYBOARD;
+        pair[0].ki.wScan = ch;
+        pair[0].ki.dwFlags = KEYEVENTF_UNICODE;
+        pair[1] = pair[0];
+        pair[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+        SendInput(2, pair, sizeof(INPUT));
     }
 
     void button(MouseButton b, bool down) override
     {
+        auto& pressed = buttons_[static_cast<int>(b)];
+        if (!foreground() && (down || !pressed))
+            return;
         DWORD flag = 0;
         switch (b)
         {
@@ -141,13 +156,14 @@ class SendInputMethod : public InputMethod {
             flag = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
             break;
         }
-        emit(flag);
+        if (emit(flag))
+            pressed = down;
     }
 
     bool move_to(int x, int y) override
     {
         HWND hwnd = find_game_window();
-        if (!hwnd)
+        if (!hwnd || GetForegroundWindow() != hwnd)
             return false;
         POINT pt{x, y};
         ClientToScreen(hwnd, &pt);
@@ -164,17 +180,19 @@ class SendInputMethod : public InputMethod {
         in.mi.dx = static_cast<LONG>((pt.x - vx) * 65535.0 / (vw - 1));
         in.mi.dy = static_cast<LONG>((pt.y - vy) * 65535.0 / (vh - 1));
         in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-        SendInput(1, &in, sizeof(in));
-        return true;
+        return SendInput(1, &in, sizeof(in)) == 1;
     }
 
     void scroll(int amount) override
     {
-        emit(MOUSEEVENTF_WHEEL, static_cast<DWORD>(amount * WHEEL_DELTA));
+        if (foreground())
+            emit(MOUSEEVENTF_WHEEL, static_cast<DWORD>(amount) * WHEEL_DELTA);
     }
 
     void relative(int dx, int dy)
     {
+        if (!foreground())
+            return;
         INPUT in{};
         in.type = INPUT_MOUSE;
         in.mi.dx = dx;
@@ -184,13 +202,23 @@ class SendInputMethod : public InputMethod {
     }
 
   private:
-    static void emit(DWORD flags, DWORD data = 0)
+    std::unordered_set<WORD> keys_;
+    bool buttons_[3]{};
+
+    // Recheck after queue delays. Always release an already pressed key/button.
+    static bool foreground()
+    {
+        HWND hwnd = find_game_window();
+        return hwnd && GetForegroundWindow() == hwnd;
+    }
+
+    static bool emit(DWORD flags, DWORD data = 0)
     {
         INPUT in{};
         in.type = INPUT_MOUSE;
         in.mi.dwFlags = flags;
         in.mi.mouseData = data;
-        SendInput(1, &in, sizeof(in));
+        return SendInput(1, &in, sizeof(in)) == 1;
     }
 };
 
@@ -201,14 +229,14 @@ class PostMessageMethod : public InputMethod {
         HWND hwnd = find_game_window();
         if (!hwnd)
             return;
-        PostMessageW(hwnd, down ? WM_KEYDOWN : WM_KEYUP, key.vk, key_lparam(key, down));
+        background::post(hwnd, down ? WM_KEYDOWN : WM_KEYUP, key.vk, key_lparam(key, down));
     }
 
     void character(wchar_t ch) override
     {
         HWND hwnd = find_game_window();
         if (hwnd)
-            PostMessageW(hwnd, WM_CHAR, ch, 1);
+            background::post(hwnd, WM_CHAR, ch, 1);
     }
 
     void button(MouseButton b, bool down) override
@@ -231,8 +259,8 @@ class PostMessageMethod : public InputMethod {
         }
         WPARAM mk = down ? button_mk(b) : 0;
         LPARAM pos = MAKELPARAM(pos_.x, pos_.y);
-        PostMessageW(hwnd, WM_MOUSEMOVE, mk, pos);
-        PostMessageW(hwnd, msg, mk, pos);
+        background::post(hwnd, WM_MOUSEMOVE, mk, pos);
+        background::post(hwnd, msg, mk, pos);
     }
 
     bool move_to(int x, int y) override
@@ -241,7 +269,7 @@ class PostMessageMethod : public InputMethod {
         if (!hwnd)
             return false;
         pos_ = POINT{x, y};
-        PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+        background::post(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
         return true;
     }
 
@@ -252,11 +280,10 @@ class PostMessageMethod : public InputMethod {
             return;
         POINT screen = pos_;
         ClientToScreen(hwnd, &screen);
-        PostMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, amount * WHEEL_DELTA),
+        background::post(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, amount * WHEEL_DELTA),
                      MAKELPARAM(screen.x, screen.y));
     }
 
-  private:
     static LPARAM key_lparam(const Key& key, bool down)
     {
         WORD scan = static_cast<WORD>(MapVirtualKeyW(key.vk, MAPVK_VK_TO_VSC));
@@ -264,10 +291,11 @@ class PostMessageMethod : public InputMethod {
         if (key.extended)
             lp |= (1 << 24);
         if (!down)
-            lp |= (1 << 30) | (1 << 31);
+            lp |= 0xc0000000u;
         return lp;
     }
 
+  private:
     static WPARAM button_mk(MouseButton b)
     {
         switch (b)
@@ -288,47 +316,101 @@ class PostMessageMethod : public InputMethod {
 SendInputMethod g_send;
 PostMessageMethod g_post;
 
-// Calls MouseDevice::feed below GameInput. Mouse only; keyboard/scroll delegate to
-// PostMessage so they stay focus-free too. When feed is not available (e.g. a game
-// update changed the signature, or it is not decrypted yet), mouse falls back to
-// SendInput so the tool degrades to focus-required rather than failing outright.
-class FeedMethod : public InputMethod {
+class BackgroundMethod : public InputMethod {
   public:
-    void key(const Key& key, bool down) override { g_post.key(key, down); }
-    void character(wchar_t ch) override { g_post.character(ch); }
+    explicit BackgroundMethod(bool feed) : use_feed_(feed) {}
+
+    void key(const Key& k, bool down) override
+    {
+        background::key(down ? WM_KEYDOWN : WM_KEYUP, k.vk, PostMessageMethod::key_lparam(k, down));
+    }
+    void character(wchar_t ch) override { background::key(WM_CHAR, ch, 1); }
     void button(MouseButton b, bool down) override
     {
-        if (!feed::ready())
+        // Keep a press and its release on the same backend if feed becomes
+        // available while the button is held. Only the FIFO accesses this state.
+        static bool via_feed[3]{};
+        int index = static_cast<int>(b);
+        if (down)
+            via_feed[index] = use_feed_ && feed::ready();
+        if (via_feed[index])
         {
-            g_send.button(b, down);
-            return;
+            if (down)
+            {
+                POINT pt = background::pointer();
+                feed::move(pt.x, pt.y);
+            }
+            feed::button(index + 1, down);
         }
-        int id = b == MouseButton::Left ? 1 : b == MouseButton::Right ? 2 : 3;
-        feed::button(id, down);
+        else
+        {
+            constexpr UINT messages[][2] = {{WM_LBUTTONUP, WM_LBUTTONDOWN},
+                                            {WM_RBUTTONUP, WM_RBUTTONDOWN},
+                                            {WM_MBUTTONUP, WM_MBUTTONDOWN}};
+            constexpr UINT masks[] = {MK_LBUTTON, MK_RBUTTON, MK_MBUTTON};
+            game_mouse::button(index, down);
+            background::button(messages[index][down], masks[index]);
+        }
+        if (!down)
+            via_feed[index] = false;
     }
     bool move_to(int x, int y) override
     {
-        if (!feed::ready())
-            return g_send.move_to(x, y);
-        feed::move(x, y);
+        background::move(x, y);
+        if (use_feed_ && feed::ready())
+            feed::move(x, y);
+        else
+            game_mouse::move(x, y);
         return true;
     }
-    void scroll(int amount) override { g_post.scroll(amount); }
+    void scroll(int amount) override
+    {
+        game_mouse::wheel(amount);
+        background::wheel(amount);
+    }
+
+  private:
+    bool use_feed_;
 };
 
-FeedMethod g_feed;
-std::atomic<Method> g_default_method{Method::Send};
+BackgroundMethod g_background(false);
+BackgroundMethod g_feed(true);
+std::atomic<Method> g_default_method{Method::Background};
 
 InputMethod& backend(Method m)
 {
     if (m == Method::Post)
         return g_post;
+    if (m == Method::Send)
+        return g_send;
     if (m == Method::Feed)
         return g_feed;
-    return g_send;
+    return g_background;
 }
 
 } // namespace
+
+Method parse_method(const std::string& name)
+{
+    if (name == "post" || name == "postmessage")
+        return Method::Post;
+    if (name == "send" || name == "sendinput")
+        return Method::Send;
+    if (name == "feed")
+        return Method::Feed;
+    return Method::Background;
+}
+
+const char* method_name(Method method)
+{
+    switch (method)
+    {
+    case Method::Send: return "send";
+    case Method::Post: return "post";
+    case Method::Feed: return "feed";
+    default: return "background";
+    }
+}
 
 void set_default_method(Method m)
 {
@@ -389,8 +471,10 @@ void move_relative(int dx, int dy, Method method)
 {
     if (method == Method::Feed && feed::ready())
         feed::look(dx, dy);
-    else
+    else if (method == Method::Send)
         g_send.relative(dx, dy);
+    else
+        game_mouse::look(dx, dy); // PostMessage has no relative movement message.
 }
 
 bool feed_ready()

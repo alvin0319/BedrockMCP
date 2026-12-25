@@ -22,7 +22,7 @@ std::unordered_map<std::string, int> g_options_keys;    // Minecraft action -> W
 std::unordered_map<std::string, std::string> g_overrides; // action -> key name (manual)
 int g_port = 18080;
 std::string g_auth_token;
-std::string g_input_mode = "feed";
+std::string g_input_mode = "background";
 
 // MouseDevice::feed prologue signature (unique on 1.26.40-26.52).
 const char* kDefaultFeedSig =
@@ -123,7 +123,7 @@ void load()
 {
     Json j{{"port", 18080},
            {"auth_token", ""},
-           {"input_mode", "feed"},
+           {"input_mode", "background"},
            {"feed_signature", kDefaultFeedSig},
            {"options_path", ""},
            {"keybind_overrides", Json::object()}};
@@ -150,7 +150,7 @@ void load()
 
     g_port = j.value("port", 18080);
     g_auth_token = j.value("auth_token", std::string());
-    g_input_mode = j.value("input_mode", std::string("feed"));
+    g_input_mode = j.value("input_mode", std::string("background"));
     g_feed_signature = j.value("feed_signature", std::string(kDefaultFeedSig));
     if (g_feed_signature.empty())
         g_feed_signature = kDefaultFeedSig;
